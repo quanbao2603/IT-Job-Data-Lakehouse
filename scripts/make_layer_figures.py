@@ -37,26 +37,41 @@ def fmt(n) -> str:
 
 
 def wrap(text: str, limit: int) -> list[str]:
-    """Break on spaces, and hard-break tokens that are longer than the line themselves.
+    """Break text into lines of at most `limit` characters, balanced across lines.
 
-    Partition paths such as ingest_year=/ingest_month=/ingest_day= have no spaces, so a
-    whitespace-only wrap let them run past the right edge of the box.
+    A greedy wrap leaves one- and two-word last lines ("cấp bậc", "lúc") that look like mistakes in a
+    diagram. This first counts how many lines are needed, then spreads the words evenly.
     """
-    words, lines, line = [], [], ""
-    for token in text.split():
-        while len(token) > limit:
-            words.append(token[:limit])
-            token = token[limit:]
-        words.append(token)
+    words = text.split()
+    if not words:
+        return []
+    lines_needed = 1
+    while True:
+        width = -(-sum(len(w) + 1 for w in words) // lines_needed) + 1
+        if width <= limit:
+            break
+        lines_needed += 1
+    width = min(limit, width)
+    lines: list[str] = []
+    current = ""
     for word in words:
-        candidate = f"{line} {word}".strip()
-        if len(candidate) <= limit:
-            line = candidate
+        if len(current) + len(word) + (1 if current else 0) <= width:
+            current = f"{current} {word}".strip()
         else:
-            lines.append(line)
-            line = word
-    if line:
-        lines.append(line)
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    # a short trailing line means the split was uneven; move a word down
+    while len(lines) > 1 and len(lines[-1]) < width * 0.35 and len(lines[-2]) > 0:
+        tail = lines[-2].split(" ")
+        if len(tail) < 2:
+            break
+        moved = tail[-1]
+        if len(moved) + 1 + len(lines[-1]) > width:
+            break
+        lines[-2] = " ".join(tail[:-1])
+        lines[-1] = f"{moved} {lines[-1]}"
     return lines
 
 
@@ -111,16 +126,35 @@ def caption(d: Drawing, text: str, y=2 * mm, color=MUTED, size=5.8):
     d.add(String(0, y, text, fontName="VN", fontSize=size, fillColor=color))
 
 
-def pipeline(title: str, stages, *, accent, shade, foot: str, height=58 * mm):
-    """Numbered stages left to right — one figure per layer, same language across all four."""
-    d = Drawing(WIDTH, height)
-    d.add(String(0, height - 4.6 * mm, title, fontName="VNB", fontSize=8.2, fillColor=INK))
+def pipeline(title: str, stages, *, accent, shade, foot: str):
+    """Numbered stages left to right — one figure per layer, same language across all four.
+
+    The box height is derived from the longest stage after wrapping, so a stage with six lines cannot
+    spill over the bottom border the way a fixed 26 mm box let it.
+    """
     gap = 5.2 * mm
     count = len(stages)
     width = (WIDTH - gap * (count - 1)) / count
+    line_h = 3.1 * mm
+    head_h = 8.4 * mm
+    pad = 3.4 * mm
+
+    wrapped = []
+    longest = 1
+    for name, lines in stages:
+        pieces = []
+        for item in lines:
+            pieces.extend(wrap(item, 25))
+        wrapped.append((name, pieces))
+        longest = max(longest, len(pieces))
+
+    box_h = head_h + longest * line_h + pad
+    height = 20 * mm + box_h + 14 * mm
+
+    d = Drawing(WIDTH, height)
+    d.add(String(0, height - 4.6 * mm, title, fontName="VNB", fontSize=8.2, fillColor=INK))
     top = height - 20 * mm
-    box_h = 26 * mm
-    for index, (name, lines) in enumerate(stages, 1):
+    for index, (name, pieces) in enumerate(wrapped, 1):
         x = (index - 1) * (width + gap)
         y = top - box_h
         d.add(Rect(x, y, width, box_h, fillColor=shade, strokeColor=accent, strokeWidth=0.7))
@@ -129,12 +163,11 @@ def pipeline(title: str, stages, *, accent, shade, foot: str, height=58 * mm):
                      fontSize=7.4, fillColor=accent))
         d.add(String(x + 5.6 * mm, y + box_h - 4.6 * mm, name, fontName="VNB", fontSize=6.9,
                      fillColor=INK))
-        cursor = y + box_h - 8.4 * mm
-        for item in lines:
-            for piece in wrap(item, 25):
-                d.add(String(x + 1.8 * mm, cursor, piece, fontName="VN", fontSize=5.9,
-                             fillColor=MUTED))
-                cursor -= 3.1 * mm
+        cursor = y + box_h - head_h
+        for piece in pieces:
+            d.add(String(x + 1.8 * mm, cursor, piece, fontName="VN", fontSize=5.9,
+                         fillColor=MUTED))
+            cursor -= line_h
         if index < count:
             arrow(d, x + width + 0.6 * mm, y + box_h / 2, x + width + gap - 0.9 * mm,
                   y + box_h / 2, color=accent)
