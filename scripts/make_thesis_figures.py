@@ -175,15 +175,17 @@ def quality_chart(data):
     drawing = Drawing(WIDTH, 34 * mm)
     drawing.add(String(0, 31 * mm, f"Tổng {data['dq_total']} kiểm tra · đạt {data['dq_passed']}",
                        fontName="VNB", fontSize=8, fillColor=INK))
-    bar_area = WIDTH - 70 * mm
+    # leave room for the value label: the longest bar used to push "· 0 lỗi" past the right edge
+    label_x = 58 * mm
+    bar_area = WIDTH - label_x - 30 * mm
     peak = max(v for _, v in rows)
     for index, (label, value) in enumerate(rows):
         y = 22 * mm - index * 9 * mm
         drawing.add(String(0, y + 1.4 * mm, label, fontName="VN", fontSize=7.6, fillColor=INK))
         span = bar_area * value / peak
-        drawing.add(Rect(58 * mm, y, span, 6 * mm, fillColor=colors.HexColor("#0f9d58"),
+        drawing.add(Rect(label_x, y, span, 6 * mm, fillColor=colors.HexColor("#0f9d58"),
                          strokeColor=None))
-        drawing.add(String(58 * mm + span + 2 * mm, y + 1.4 * mm, f"{value} đạt · 0 lỗi",
+        drawing.add(String(label_x + span + 2 * mm, y + 1.4 * mm, f"{value} đạt · 0 lỗi",
                            fontName="VN", fontSize=7.4, fillColor=MUTED))
     drawing.add(String(0, 2 * mm, "Mỗi kiểm tra chạy trên release trước khi cho phép chuyển phục vụ.",
                        fontName="VN", fontSize=5.8, fillColor=MUTED))
