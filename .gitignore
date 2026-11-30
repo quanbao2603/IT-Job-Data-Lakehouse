@@ -17,3 +17,6 @@ logs/
 
 # Local environment templates are safe to commit explicitly
 !.env.example
+
+# LibreOffice portable dùng để render kiểm tra tài liệu, không thuộc mã nguồn
+lo_portable/
