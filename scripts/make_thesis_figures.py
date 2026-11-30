@@ -34,6 +34,16 @@ AMBER = colors.HexColor("#b45309")
 
 WIDTH = 155 * mm
 
+# the database stores platform names raw; charts must show the sites' own spelling
+DISPLAY = {"Topcv": "TopCV", "Careerviet": "CareerViet", "Vietnamworks": "VietnamWorks",
+           "Vieclam24H": "Vieclam24h", "Vietclem24H": "Vieclam24h", "Itviec": "ITviec",
+           "Upzi": "Upzi", "VietnamDevs": "VietnamDevs", "TopDev": "TopDev",
+           "Devwork": "Devwork"}
+
+
+def display(name: str) -> str:
+    return DISPLAY.get(name, name)
+
 
 def fmt(n) -> str:
     return f"{int(n):,}".replace(",", ".")
@@ -221,7 +231,7 @@ def main() -> None:
 
     outputs = []
     outputs.append(to_png(er_diagram(), f"{out_dir}/fig-er-gold.png"))
-    outputs.append(to_png(hbar([(name, count) for name, count in data["platforms"]],
+    outputs.append(to_png(hbar([(display(name), count) for name, count in data["platforms"]],
                                 label_w=30 * mm), f"{out_dir}/fig-platforms.png"))
     outputs.append(to_png(dual_bars(
         [(n, c) for n, c in data["top_cities"][:5]], [(n, c) for n, c in data["levels"][:6]],
