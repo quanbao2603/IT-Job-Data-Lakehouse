@@ -296,6 +296,27 @@ def figure(path, width=128 * mm, text=""):
     return out
 
 
+def figure_row(items, col_w=78 * mm, gap=4 * mm):
+    """Two figures on one line, each with a caption — keeps a chapter from ending on a half-blank page."""
+    cells, caps = [], []
+    for path, text in items:
+        if not os.path.exists(path):
+            return []
+        img_w, img_h = ImageReader(path).getSize()
+        image = Image(path, width=col_w, height=col_w * img_h / img_w)
+        image.hAlign = "CENTER"
+        cells.append(image)
+        caps.append(Paragraph(text, caption))
+    table = Table([[cells, caps]] if False else [cells, caps], colWidths=[col_w + gap] * len(cells))
+    table.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 1), (-1, 1), 2 * mm),
+    ]))
+    return [Spacer(1, 1.5 * mm), table]
+
+
 def build(data: dict, out_path: str, dq_rows: list | None = None) -> None:
     jobs = data["jobs"]
     companies = data["companies"]
@@ -585,8 +606,10 @@ def build(data: dict, out_path: str, dq_rows: list | None = None) -> None:
         "React cho phần hiển thị và FastAPI cho phần đọc dữ liệu. Mọi truy vấn đi qua tài khoản chỉ có "
         "quyền SELECT trên các view của Gold; mỗi phản hồi kèm mã release và ngày snapshot để người "
         "đọc biết mình đang xem dữ liệu nào.", body))
-    story.extend(figure(os.path.join(assets, "overview.png"), width=124 * mm,
-                        text="Trang Tổng quan: bốn chỉ số chính và phân bố theo chuyên môn (ảnh chụp ngày 30/11/2026)"))
+    story.extend(figure_row([
+        (os.path.join(assets, "overview.png"), "Trang Tổng quan: bốn chỉ số chính<br/>và phân bố theo chuyên môn"),
+        (os.path.join(assets, "trends.png"), "Trang Xu hướng: tỷ trọng kỹ năng 14 ngày<br/>so với 14 ngày trước"),
+    ]))
 
     pages = [
         ("Tổng quan", "4 chỉ số chính, phân bố theo chuyên môn, địa điểm, cấp bậc"),
@@ -600,9 +623,9 @@ def build(data: dict, out_path: str, dq_rows: list | None = None) -> None:
     story.append(data_table(["Trang", "Nội dung"],
                             [[Paragraph(f"<font name='VNB'>{a}</font>", cell), b] for a, b in pages],
                             [34 * mm, WIDTH - 34 * mm]))
-    story.append(Spacer(1, 2 * mm))
-    story.extend(figure(os.path.join(assets, "trends.png"), width=124 * mm,
-                        text="Trang Xu hướng: so tỷ trọng kỹ năng 14 ngày gần nhất với 14 ngày trước"))
+    story.append(Paragraph(
+        "Cả hai ảnh chụp từ chính địa chỉ công khai ngày 30/11/2026, không dựng lại giao diện cho báo "
+        "cáo. Số trên ảnh khớp với số trong báo cáo vì cùng đọc từ một release.", small))
     story.append(PageBreak())
 
     # ---------------- 7 ----------------
@@ -610,7 +633,8 @@ def build(data: dict, out_path: str, dq_rows: list | None = None) -> None:
     story.append(Paragraph(
         "Trợ lý cho phép hỏi bằng tiếng Việt tự nhiên, ví dụ “lương trung vị của kỹ sư dữ liệu là bao "
         "nhiêu”. Hệ thống không để mô hình tự do viết truy vấn rồi chạy: mọi câu SQL đều phải đi qua "
-        "một lớp kiểm soát trước khi chạm cơ sở dữ liệu.", body))
+        "một lớp kiểm soát trước khi chạm cơ sở dữ liệu. Ngoài bản trên web còn một bản Streamlit "
+        "chạy nội bộ ở cổng 8020, dùng cùng bộ máy trả lời cho việc thử nghiệm nhanh.", body))
     story.append(Spacer(1, 2 * mm))
 
     story.append(Paragraph("Đường đi của một câu hỏi", h2))
@@ -630,7 +654,7 @@ def build(data: dict, out_path: str, dq_rows: list | None = None) -> None:
                             [[Paragraph(f"<font name='VNB'>{a}</font>", cell_c), b, c]
                              for a, b, c in steps],
                             [12 * mm, 32 * mm, WIDTH - 44 * mm], align_right_from=9))
-    story.extend(figure(os.path.join(assets, "assistant.png"), width=124 * mm,
+    story.extend(figure(os.path.join(assets, "assistant.png"), width=88 * mm,
                         text="Trang Trợ lý AI: ô hỏi, bốn câu gợi ý, lịch sử hội thoại giữ khi đổi trang"))
 
     story.append(Paragraph("Những chỗ dễ sai và cách chặn", h2))
@@ -648,15 +672,13 @@ def build(data: dict, out_path: str, dq_rows: list | None = None) -> None:
          "Từng bị: chuyển sang tab khác rồi quay lại là mất sạch. Nay lịch sử được lưu ở phía trình "
          "duyệt và nạp lại khi quay về."),
     ]
-    for title, detail in guards:
-        story.append(KeepTogether([
-            Paragraph(f"<font name='VNB' color='#5b21b6'>▸ {title}</font>", body_tight),
-            Paragraph(detail, body),
-        ]))
-        story.append(Spacer(1, 1.2 * mm))
-    story.append(Paragraph(
-        "Ngoài bản trên web, còn một bản Streamlit chạy nội bộ ở cổng 8020 dùng cùng bộ máy trả lời, "
-        "phục vụ việc thử nghiệm nhanh mà không ảnh hưởng giao diện công khai.", small))
+    # A table instead of four stacked blocks: same content, a third of the height, and it keeps the
+    # chapter from ending on a page that is otherwise blank.
+    story.append(KeepTogether([data_table(["Chỗ dễ sai", "Cách chặn"],
+                                          [[Paragraph(f"<font name='VNB' color='#5b21b6'>{a}</font>", cell),
+                                            b] for a, b in guards],
+                                          [42 * mm, WIDTH - 42 * mm], align_right_from=9)]))
+
     story.append(PageBreak())
 
     # ---------------- 8 ----------------
@@ -807,12 +829,13 @@ def build(data: dict, out_path: str, dq_rows: list | None = None) -> None:
         ("Chưa có HTTPS",
          "Giao diện chạy trên cổng 8010 qua HTTP. Bật HTTPS cần quyền sửa cấu hình máy chủ, hiện chưa có."),
     ]
+    limit_body = ParagraphStyle("limit", parent=body, leading=13.8, spaceAfter=0)
     for title, detail in limits:
         story.append(KeepTogether([
             Paragraph(f"<font name='VNB' color='#d97706'>▸ {title}</font>", body_tight),
-            Paragraph(detail, body),
+            Paragraph(detail, limit_body),
         ]))
-        story.append(Spacer(1, 1.2 * mm))
+        story.append(Spacer(1, 1.1 * mm))
     story.append(PageBreak())
 
     # ---------------- 11 ----------------
