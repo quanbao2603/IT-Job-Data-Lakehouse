@@ -446,6 +446,7 @@ class DevworkCrawler(BaseCrawler):
 
         scan_pages = incremental_scan_pages(mode, max_pages, getattr(self, "source_name", "devwork"))
         print(f"[*] Bắt đầu quét Devwork.vn [toàn bộ tin IT] - Chế độ: {mode_label} (Tối đa {scan_pages} trang)...")
+        total_yielded = 0
 
         for page in range(1, scan_pages + 1):
             collected_this_page = 0
@@ -492,6 +493,7 @@ class DevworkCrawler(BaseCrawler):
                         continue
 
                 collected_this_page += 1
+                total_yielded += 1
                 self.heartbeat()
                 detail_html = self._make_request(card["job_url"])
                 if detail_html:
@@ -507,11 +509,25 @@ class DevworkCrawler(BaseCrawler):
                 time.sleep(random.uniform(self.REQUEST_DELAY_MIN, self.REQUEST_DELAY_MAX))
 
             if collected_this_page == 0:
+                if is_incremental:
+                    # Devwork pins paid listings at the top, so page 1 can be entirely older than
+                    # the watermark while page 2 holds today's postings (measured 03/12/2026:
+                    # 0 fresh cards on page 1, 6 on page 2). Stopping here lost every new job.
+                    print(f"      ↷ Trang {page} không có tin mới, quét tiếp trang sau.")
+                    if page < scan_pages:
+                        time.sleep(random.uniform(0.8, 1.2))
+                    continue
                 self._empty_result_confirmed = True
                 print(f"      [!] Trang {page} không còn tin mới. Dừng quét.")
                 break
             if page < scan_pages:
                 time.sleep(random.uniform(0.8, 1.2))
+
+        if total_yielded == 0:
+            # Every scanned page was older than the watermark. run() refuses an empty result unless
+            # the source confirms it, so the confirmation is made once — after the whole window,
+            # never on a single page.
+            self._empty_result_confirmed = True
 
     def _card_fallback_payload(self, card: Dict[str, Any]) -> Dict[str, Any]:
         """Zero data loss: trang chi tiết lỗi vẫn giữ trọn thông tin mức thẻ tin."""
