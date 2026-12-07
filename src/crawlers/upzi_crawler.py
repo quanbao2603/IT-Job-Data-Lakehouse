@@ -475,6 +475,7 @@ class UpziCrawler(BaseCrawler):
         print(f"[*] Bắt đầu quét Upzi [ma trận IT: {self.INDUSTRY_UUID[:8]}...] - Chế độ: {mode_label} (Tối đa {max_pages} trang)...")
 
         scan_pages = incremental_scan_pages(mode, max_pages, getattr(self, "source_name", "source"))
+        total_yielded = 0
         for page in range(1, scan_pages + 1):
             collected_this_page = 0
 
@@ -524,6 +525,7 @@ class UpziCrawler(BaseCrawler):
                         continue
 
                 collected_this_page += 1
+                total_yielded += 1
                 self.heartbeat()  # fetch-phase heartbeat trước mỗi lần tải trang chi tiết
                 detail_html = self._make_request(card["job_url"])
                 if detail_html:
@@ -539,14 +541,24 @@ class UpziCrawler(BaseCrawler):
                 time.sleep(random.uniform(self.REQUEST_DELAY_MIN, self.REQUEST_DELAY_MAX))
 
             if collected_this_page == 0:
-                # Every card on this page was filtered by the watermark: that is a confirmed
-                # "nothing new today", not a parser failure. Without this flag run() treated the
-                # empty result as a source error and the whole nightly task failed.
+                if is_incremental:
+                    # Upzi's page 1 is a curated block (16 cards) while page 2 returns 50, so an
+                    # empty page does not mean the window is exhausted — measured 07/12/2026:
+                    # page 1 held nothing new, page 2 still held postings.
+                    print(f"      ↷ Trang {page} không có tin mới, quét tiếp trang sau.")
+                    if page < scan_pages:
+                        time.sleep(random.uniform(0.8, 1.2))
+                    continue
                 self._empty_result_confirmed = True
                 print(f"      [!] Trang {page} không còn tin mới. Dừng quét.")
                 break
             if page < scan_pages:
                 time.sleep(random.uniform(0.8, 1.2))
+
+        if total_yielded == 0:
+            # Nothing left the window: confirm the quiet night once, so run() does not treat an
+            # empty result as a source error.
+            self._empty_result_confirmed = True
 
     def _card_fallback_payload(self, card: Dict[str, Any]) -> Dict[str, Any]:
         """Zero data loss: trang chi tiết lỗi vẫn giữ trọn thông tin mức thẻ tin."""
