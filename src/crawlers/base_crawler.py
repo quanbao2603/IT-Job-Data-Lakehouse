@@ -218,12 +218,15 @@ class BaseCrawler(abc.ABC):
                 def commit_batch(records: list[Dict[str, Any]]) -> None:
                     """Write one batch and register its manifest row.
 
-                    A manifest failure aborts the run: without the row Silver never reads the
-                    object, so silently continuing would leave Bronze orphaned.
+                    Each batch needs its own object key. `write_atomic` derives the key from the
+                    run id, so reusing the run id made every batch overwrite the previous one at
+                    the same path — the run reported 30 records while Bronze held only the last
+                    batch. The batch suffix keeps one object per batch.
                     """
                     nonlocal records_written, batches_written
+                    batch_run_id = f"{run_id}_b{batches_written + 1:03d}"
                     result = self.writer.write_atomic(
-                        source=self.source_name, records=records, run_id=run_id)
+                        source=self.source_name, records=records, run_id=batch_run_id)
                     try:
                         self.state_manager.register_ingestion_object(
                             object_key=result["bronze_key"], run_id=run_id,
