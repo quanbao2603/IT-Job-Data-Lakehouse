@@ -33,18 +33,25 @@ class FakeCrawler(BaseCrawler):
 
 
 class RecordingWriter:
-    """Stands in for AtomicWriter, remembering every batch it was handed."""
+    """Stands in for AtomicWriter, remembering every batch and the key it was written to.
+
+    `write_atomic` derives the object key from the run id, so the stub does the same — a stub that
+    invents a unique key per call would hide the overwrite bug this test exists to catch.
+    """
 
     def __init__(self):
         self.batches = []
+        self.keys = []
 
     def write_atomic(self, source, records, run_id=None, target_bronze_key=None):
         rows = list(records)
         self.batches.append(len(rows))
+        key = target_bronze_key or "%s/part_%s.jsonl.gz" % (source, run_id)
+        self.keys.append(key)
         return {
             "records_count": len(rows),
-            "bronze_key": "fake/key-%d.jsonl.gz" % len(self.batches),
-            "bronze_s3_uri": "s3://bronze/fake/key-%d" % len(self.batches),
+            "bronze_key": key,
+            "bronze_s3_uri": "s3://bronze/" + key,
             "compressed_size_bytes": 100,
             "file_checksum_sha256": "0" * 64,
         }
@@ -75,19 +82,25 @@ class RecordingState:
 
 
 class TestBatchCommitKeepsPartialCrawl(unittest.TestCase):
-    def _run(self, crawler, batch_size):
+    def _run(self, crawler, batch_size, expect_error=False):
+        """Run inside the patch block — returning from inside `with` ends the patch too early."""
         writer, state = RecordingWriter(), RecordingState()
         crawler.writer = writer
         crawler.state_manager = state
         crawler.raw_capture = type("R", (), {"capture": lambda self, **k: None})()
+        result = None
         with patch.dict("os.environ", {"LAKEHOUSE_BRONZE_BATCH_RECORDS": str(batch_size)}), \
-             patch("src.crawlers.base_crawler.append_failure_event", lambda **k: None):
-            return crawler, writer, state
+             patch("src.crawlers.base_crawler.append_failure_event", lambda *a, **k: None):
+            if expect_error:
+                with self.assertRaises(CrawlerSourceError):
+                    crawler.run(mode="incremental", max_pages=1)
+            else:
+                result = crawler.run(mode="incremental", max_pages=1)
+        return result, writer, state
 
     def test_records_before_the_block_are_written(self):
-        crawler, writer, state = self._run(FakeCrawler(count=30, fail_at=14), batch_size=5)
-        with self.assertRaises(CrawlerSourceError):
-            crawler.run(mode="incremental", max_pages=1)
+        _, writer, state = self._run(FakeCrawler(count=30, fail_at=14), batch_size=5,
+                                     expect_error=True)
 
         written = sum(writer.batches)
         self.assertEqual(written, 14, "the 14 pages fetched before the 403 must reach Bronze")
@@ -95,17 +108,35 @@ class TestBatchCommitKeepsPartialCrawl(unittest.TestCase):
                          "every written batch needs a manifest row, or Silver never reads it")
 
     def test_a_clean_run_writes_everything(self):
-        crawler, writer, state = self._run(FakeCrawler(count=30), batch_size=5)
-        result = crawler.run(mode="incremental", max_pages=1)
+        result, writer, state = self._run(FakeCrawler(count=30), batch_size=5)
         self.assertEqual(result["status"], "SUCCESS")
         self.assertEqual(sum(writer.batches), 30)
         self.assertEqual(result["records_ingested"], 30)
 
     def test_batching_off_keeps_the_old_single_write(self):
-        crawler, writer, state = self._run(FakeCrawler(count=10), batch_size=0)
-        result = crawler.run(mode="incremental", max_pages=1)
+        result, writer, state = self._run(FakeCrawler(count=10), batch_size=0)
         self.assertEqual(len(writer.batches), 1, "0 disables batching")
         self.assertEqual(result["records_ingested"], 10)
+
+    def test_no_batch_overwrites_another(self):
+        """The regression that shipped on 08/12: every batch reused the run id as its object key.
+
+        `write_atomic` builds the key from the run id, so all batches landed on one path and each
+        overwrote the last. The night reported 204 records while Bronze held 44.
+        """
+        result, writer, state = self._run(FakeCrawler(count=30), batch_size=5)
+
+        self.assertEqual(len(writer.keys), 6, "30 records at 5 per batch = 6 objects")
+        self.assertEqual(len(set(writer.keys)), 6,
+                         "duplicate keys mean each batch overwrote the previous one")
+        self.assertEqual(result["records_ingested"], sum(writer.batches))
+
+    def test_manifest_keys_are_the_keys_actually_written(self):
+        _, writer, state = self._run(FakeCrawler(count=30), batch_size=5)
+
+        self.assertEqual(len(state.objects), len(writer.keys),
+                         "Silver reads by manifest; a missing row orphans the object")
+        self.assertEqual(sorted(o["object_key"] for o in state.objects), sorted(writer.keys))
 
 
 if __name__ == "__main__":
