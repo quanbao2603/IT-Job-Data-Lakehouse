@@ -203,22 +203,94 @@ class BaseCrawler(abc.ABC):
                     yield MetadataEnvelope.wrap(source=self.source_name, raw_payload=job, run_id=run_id)
                 self.state_manager.heartbeat(run_id)
 
-            # 3. Ghi nguyên tử lên MinIO Bronze
-            print(f"[*] Đang nén .jsonl.gz và ghi nguyên tử vào MinIO Bronze (True Streaming O(1) RAM)...")
-            write_result = self.writer.write_atomic(source=self.source_name, records=enveloped_generator(), run_id=run_id)
+            # 2. Generator Stream bọc Envelope & Schema Drift kèm Heartbeat định kỳ.
+            #
+            # Records are committed to Bronze in batches while the crawl is still running. A single
+            # write after the loop loses everything the crawl already fetched when the source cuts
+            # the run short — measured on TopCV 08/12/2026: 14 job pages parsed, then HTTP 403 on
+            # the 15th raised inside the generator, the temp file was discarded and the run
+            # committed 0 records. The pages were fetched and paid for.
+            batch_size = int(os.getenv("LAKEHOUSE_BRONZE_BATCH_RECORDS", "0"))
+            batches_written = 0
+            records_written = 0
 
-            # 4. Ghi nhận Manifest tệp vào State Store
-            try:
-                self.state_manager.register_ingestion_object(
-                    object_key=write_result["bronze_key"],
-                    run_id=run_id,
-                    source_name=self.source_name,
-                    file_size_bytes=write_result["compressed_size_bytes"],
-                    records_count=write_result["records_count"],
-                    checksum_sha256=write_result.get("file_checksum_sha256")
-                )
-            except Exception as manifest_err:
-                raise RuntimeError(f"Ghi nhận Manifest thất bại cho {write_result['bronze_key']}: {manifest_err}")
+            if batch_size > 0:
+                def commit_batch(records: list[Dict[str, Any]]) -> None:
+                    """Write one batch and register its manifest row.
+
+                    A manifest failure aborts the run: without the row Silver never reads the
+                    object, so silently continuing would leave Bronze orphaned.
+                    """
+                    nonlocal records_written, batches_written
+                    result = self.writer.write_atomic(
+                        source=self.source_name, records=records, run_id=run_id)
+                    try:
+                        self.state_manager.register_ingestion_object(
+                            object_key=result["bronze_key"], run_id=run_id,
+                            source_name=self.source_name,
+                            file_size_bytes=result["compressed_size_bytes"],
+                            records_count=result["records_count"],
+                            checksum_sha256=result.get("file_checksum_sha256"))
+                    except Exception as manifest_err:
+                        raise RuntimeError(
+                            f"Ghi nhận Manifest thất bại cho {result['bronze_key']}: {manifest_err}")
+                    records_written += result["records_count"]
+                    batches_written += 1
+
+                pending: list[Dict[str, Any]] = [
+                    MetadataEnvelope.wrap(source=self.source_name, raw_payload=first_job,
+                                          run_id=run_id)
+                ]
+                self.state_manager.heartbeat(run_id)
+                try:
+                    for job in jobs_iter:
+                        pending.append(MetadataEnvelope.wrap(source=self.source_name,
+                                                             raw_payload=job, run_id=run_id))
+                        if len(pending) % 10 == 0:
+                            self.state_manager.heartbeat(run_id)
+                        if len(pending) >= batch_size:
+                            commit_batch(pending)
+                            print(f"   [+] Đã ghi lô {batches_written}: "
+                                  f"{len(pending)} tin → {batches_written} tệp")
+                            pending = []
+                except Exception:
+                    # Keep what was already fetched, then surface the failure. The emergency
+                    # flush is best effort: a manifest error here must not hide the crawl error.
+                    if pending:
+                        try:
+                            commit_batch(pending)
+                            print(f"   [!] Cào gián đoạn — đã giữ lô cuối "
+                                  f"({records_written} tin đã ghi)")
+                        except Exception as flush_err:
+                            print(f"   [!] Không ghi được lô cuối: {flush_err}")
+                    print(f"   [!] Đã giữ {records_written} tin trong {batches_written} tệp "
+                          f"trước khi lỗi")
+                    raise
+                if pending:
+                    commit_batch(pending)
+                write_result = {
+                    "records_count": records_written,
+                    "bronze_key": f"{batches_written} lô",
+                    "bronze_s3_uri": f"s3://bronze/{self.source_name}/ ({batches_written} tệp)",
+                    "compressed_size_bytes": 0,
+                    "file_checksum_sha256": None,
+                }
+            else:
+                write_result = self.writer.write_atomic(
+                    source=self.source_name, records=enveloped_generator(), run_id=run_id)
+
+                # 4. Ghi nhận Manifest tệp vào State Store
+                try:
+                    self.state_manager.register_ingestion_object(
+                        object_key=write_result["bronze_key"],
+                        run_id=run_id,
+                        source_name=self.source_name,
+                        file_size_bytes=write_result["compressed_size_bytes"],
+                        records_count=write_result["records_count"],
+                        checksum_sha256=write_result.get("file_checksum_sha256")
+                    )
+                except Exception as manifest_err:
+                    raise RuntimeError(f"Ghi nhận Manifest thất bại cho {write_result['bronze_key']}: {manifest_err}")
 
             # 5. Cập nhật Watermark mới (Tách rõ source-watermark và ingestion-watermark)
             new_watermark = datetime.utcnow().isoformat() + "Z"
