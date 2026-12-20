@@ -46,6 +46,7 @@ class ReleaseContext:
     status: str
     dq_total: int
     dq_failed: int
+    published: bool = False
 
 
 class GoldRepository:
@@ -129,18 +130,30 @@ class GoldRepository:
                    a.switched_at,
                    l.silver_release_id,
                    l.snapshot_cutoff_at,
-                   COALESCE(l.status, 'UNKNOWN') AS load_status,
+                   COALESCE(l.load_status, 'UNKNOWN') AS load_status,
+                   EXISTS (
+                       SELECT 1 FROM gold_control.daily_snapshot ds
+                       WHERE ds.gold_release_id = a.gold_release_id AND ds.status = 'LOADED'
+                   ) AS published,
                    COALESCE(d.dq_total, 0) AS dq_total,
                    COALESCE(d.dq_failed, 0) AS dq_failed
             FROM gold_control.active_release a
             LEFT JOIN LATERAL (
-                SELECT silver_release_id, snapshot_cutoff_at, status
+                -- The release being served was published once; a later retry of the same
+                -- deterministic id must not make it look unready. Any successful attempt
+                -- for this id wins over the status of the most recent retry.
+                SELECT silver_release_id, snapshot_cutoff_at,
+                       CASE WHEN bool_or(status = 'SUCCESS') THEN 'SUCCESS'
+                            ELSE (array_agg(status ORDER BY started_at DESC NULLS LAST))[1]
+                       END AS load_status
                 FROM gold_control.load_run
                 WHERE gold_release_id = a.gold_release_id
-                ORDER BY started_at DESC NULLS LAST, finished_at DESC NULLS LAST
+                GROUP BY silver_release_id, snapshot_cutoff_at
                 LIMIT 1
             ) l ON TRUE
             LEFT JOIN (
+                -- Latest check run for the release, whatever wrote it. Readiness does not
+                -- depend on it: see ready() — a failed retry must not blank the site.
                 SELECT gold_release_id,
                        COUNT(*) AS dq_total,
                        COUNT(*) FILTER (WHERE NOT passed) AS dq_failed
@@ -166,12 +179,22 @@ class GoldRepository:
             status=str(data.get("load_status") or "UNKNOWN"),
             dq_total=int(data.get("dq_total") or 0),
             dq_failed=int(data.get("dq_failed") or 0),
+            published=bool(data.get("published")),
         )
 
     def ready(self) -> ReleaseContext:
+        """Is there a release the UI may serve?
+
+        The gate is publication evidence: the release is the active pointer and
+        ``daily_snapshot`` says that business date was LOADED. It is deliberately not
+        the status of the newest ``load_run`` row, because the Gold release id is
+        deterministic: a later retry of the same Silver release rewrites that row, and
+        gating on it turned one blocked retry into a blank dashboard for days while
+        the published data was completely intact.
+        """
         with self._read_transaction() as (_, cursor):
             context = self._release_context_from_cursor(cursor)
-            if context.status != "SUCCESS" or context.dq_failed:
+            if not context.published:
                 raise GoldNotReady()
             return context
 

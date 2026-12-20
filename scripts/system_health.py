@@ -264,6 +264,16 @@ def main(argv: list[str] | None = None) -> int:
         elif seconds > budget:
             findings.append(f"GET {path} mất {seconds:.1f}s (ngưỡng {budget}s)")
         report[f"web{path}"] = f"{status} {seconds:.2f}s"
+    # /api/ready is the gate the UI itself uses: when it answers 503 the dashboard shows
+    # "Chưa thể tải dữ liệu" even though every other endpoint still returns 200 from the
+    # previous release. Report it in those words, not as a generic data drift.
+    ready_status, ready_seconds, ready_body = http(f"{WEB}/api/ready")
+    report["web/api/ready"] = f"{ready_status} {ready_seconds:.2f}s"
+    if ready_status != 200:
+        findings.append(
+            f"WEB ĐANG KHÔNG PHỤC VỤ ĐƯỢC: /api/ready trả {ready_status} — giao diện hiện "
+            f"'Chưa thể tải dữ liệu' ({ready_body[:140]})"
+        )
     status, _, body = http(f"{AGENT}/ready")
     report["agent_ready"] = status
     if status != 200 or '"ready"' not in body:

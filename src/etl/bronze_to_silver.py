@@ -183,6 +183,53 @@ class BronzeToSilverPipeline:
         for partition, partition_rows in by_partition.items():
             self._write_dataset("entities", partition_rows, partition)
 
+    def _registry_divergence_at_seal(self) -> Optional[dict[str, Any]]:
+        """Count entities where the Parquet copy and the SQLite registry disagree right now.
+
+        Gold's DQ-24 blocks a release whose two Silver sources disagree. Comparing the
+        sealed Parquet against the *live* registry later always fails: the hourly sweep
+        replays observations and moves entity_status and canonical fields forward, so a
+        release sealed at 20:19 is "divergent" by 05:00 even though nothing is wrong with
+        it. The verdict therefore belongs here, where both sides are frozen together, and
+        Gold reads it back from the manifest instead of re-deriving it against a table
+        that kept moving.
+        """
+        rows = list(self._pending_entity_rows.values())
+        if not rows:
+            return None
+        registry = {str(row["unified_job_id"]): row for row in self.registry.list_entities()}
+        blocking_pairs = (
+            ("canonical_title", "canonical_title"),
+            ("canonical_company", "canonical_company"),
+            ("canonical_location", "canonical_city"),
+            ("canonical_salary_min_vnd", "canonical_salary_min_vnd"),
+            ("canonical_salary_max_vnd", "canonical_salary_max_vnd"),
+            ("entity_status", "entity_status"),
+        )
+        divergent = 0
+        description_only = 0
+        missing = 0
+        sample: list[str] = []
+        for row in rows:
+            uid = str(row.get("unified_job_id") or "")
+            target = registry.get(uid)
+            if target is None:
+                missing += 1
+                if len(sample) < 5:
+                    sample.append(uid)
+                continue
+            if any((row.get(pf) or None) != (target[rf] or None)
+                   for pf, rf in blocking_pairs):
+                divergent += 1
+                if len(sample) < 5:
+                    sample.append(uid)
+                continue
+            if (row.get("canonical_description") or None) != (target["canonical_description"] or None):
+                description_only += 1
+        return {"checked": len(rows), "divergent": divergent,
+                "description_only": description_only,
+                "missing_in_registry": missing, "sample": sample}
+
     def seal_silver_release(
         self,
         report: dict[str, Any],
@@ -243,6 +290,7 @@ class BronzeToSilverPipeline:
             "partial_run": bool(report.get("partial_run", False)),
             "coverage_warning": bool(report.get("coverage_warning", False)),
             "schema_drift_warnings": report.get("schema_drift_warnings", []),
+            "registry_divergence": self._registry_divergence_at_seal(),
             "objects": objects,
         }
         release.update(self.writer.write_release_manifest(release, release_id))

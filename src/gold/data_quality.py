@@ -230,12 +230,24 @@ def run_checks(bundle: Any) -> list[dict[str, Any]]:
                            derived_check == 0))
 
     # DQ-24 the two Silver sources agree (GAP-7 / D-G06).
-    divergence = sum(1 for c in bundle.conflicts if c["conflict_type"] == "SOURCE_DIVERGENCE")
-    results.append(_result("DQ-24", "Parquet entities and SQLite registry agree", 0, divergence, BLOCK, divergence == 0))
+    # When the Silver manifest carries the verdict taken at seal time, that verdict is
+    # the measurement: the registry is mutable and the hourly sweep rewrites it after
+    # the release is sealed, so re-comparing now would flag an intact release.
+    verdict = getattr(bundle, "registry_divergence", None)
+    if verdict is not None:
+        divergence = int(verdict.get("divergent") or 0) + int(verdict.get("missing_in_registry") or 0)
+        dq24_name = "Parquet entities and SQLite registry agree (verdict at Silver seal)"
+    else:
+        divergence = sum(1 for c in bundle.conflicts if c["conflict_type"] == "SOURCE_DIVERGENCE")
+        dq24_name = "Parquet entities and SQLite registry agree"
+    results.append(_result("DQ-24", dq24_name, 0, divergence, BLOCK, divergence == 0))
 
     # DQ-24b display-only drift: D-G06 lets the registry win, so a description that
     # was captured at a different length must stay visible but must not block.
-    description_drift = sum(1 for c in bundle.conflicts if c["conflict_type"] == "DESCRIPTION_DIVERGENCE")
+    if verdict is not None:
+        description_drift = int(verdict.get("description_only") or 0)
+    else:
+        description_drift = sum(1 for c in bundle.conflicts if c["conflict_type"] == "DESCRIPTION_DIVERGENCE")
     drift_budget = max(1, len(bundle.dim_job) // 100)
     results.append(_result("DQ-24b", "Description drift within 1% of entities", drift_budget,
                            description_drift, WARN, description_drift <= drift_budget))

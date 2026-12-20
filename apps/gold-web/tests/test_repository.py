@@ -18,6 +18,7 @@ if str(APP_ROOT) not in sys.path:
 from server.config import Settings  # noqa: E402
 from server.repository import (  # noqa: E402
     GoldNotConfigured,
+    GoldNotReady,
     GoldReleaseChanged,
     GoldRepository,
     GoldWebError,
@@ -106,6 +107,7 @@ RELEASE_ROW = (
     "SUCCESS",
     32,
     0,
+    True,
 )
 RELEASE_COLUMNS = (
     "gold_release_id",
@@ -116,6 +118,7 @@ RELEASE_COLUMNS = (
     "load_status",
     "dq_total",
     "dq_failed",
+    "published",
 )
 
 
@@ -216,3 +219,39 @@ class TestFilterBinding(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestReadySurvivesABlockedRetry(unittest.TestCase):
+    """A served release stays ready when a later retry of it fails DQ."""
+
+    def _release_driven(self, status: str, published: bool):
+        row = ("gold_20261219_x", "2026-12-19", "2026-12-19T05:02:35+07:00", "silver_x",
+               "2026-12-19T04:45:15+07:00", status, 33, 0, published)
+
+        def responder(statement: str):
+            if "gold_control.active_release" in statement:
+                return RELEASE_COLUMNS, [row]
+            return None
+
+        connection = FakeConnection(responder=responder)
+        return GoldRepository(make_settings(), connection_factory=lambda: connection)
+
+    def test_failed_retry_does_not_blank_a_published_release(self):
+        repo = self._release_driven("FAILED", True)
+        context = repo.ready()
+        self.assertEqual(context.gold_release_id, "gold_20261219_x")
+
+    def test_unpublished_release_is_not_ready(self):
+        repo = self._release_driven("FAILED", False)
+        with self.assertRaises(GoldNotReady):
+            repo.ready()
+
+    def test_ready_does_not_gate_on_load_run_status(self):
+        connection = FakeConnection(responder=release_responder)
+        repo = GoldRepository(make_settings(), connection_factory=lambda: connection)
+        repo.ready()
+        statement = next(
+            text for text, _ in connection.statements if "gold_control.active_release" in text
+        )
+        self.assertIn("daily_snapshot", statement)
+        self.assertIn("published", statement)

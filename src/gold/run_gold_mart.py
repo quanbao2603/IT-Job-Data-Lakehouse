@@ -78,6 +78,38 @@ def build_gold_release(
             connection.close()
         return result
 
+    # The derived id is deterministic, so a daily rerun of an unchanged Silver release
+    # rebuilds the release that is already being served, fails DQ-24 against a registry
+    # that moved since the seal, and overwrites that live release's control rows.
+    # Nothing new exists to publish in that case, so leave the service untouched.
+    derived_release_id = gold_release_id or (
+        f"gold_{report_date(release.snapshot_cutoff_at):%Y%m%d}_{release.release_id}"
+    )
+    try:
+        probe = connect()
+    except Exception:  # noqa: BLE001 - the main path reports the real connection error
+        probe = None
+    if probe is not None:
+        try:
+            with probe.cursor() as cursor:
+                cursor.execute("SELECT gold_release_id FROM gold_control.active_release WHERE id = 1")
+                active_row = cursor.fetchone()
+            active_id = active_row[0] if active_row else None
+        except Exception:  # noqa: BLE001 - table may not exist on a first run
+            active_id = None
+        finally:
+            probe.rollback()
+            probe.close()
+        if active_id == derived_release_id:
+            return {
+                "status": "PUBLISHED",
+                "reused_active_release": True,
+                "gold_release_id": derived_release_id,
+                "silver_release_id": release.release_id,
+                "snapshot_date": report_date(release.snapshot_cutoff_at).isoformat(),
+                "reason": "release already serving this Silver release; nothing new to publish",
+            }
+
     connection = connect()
     try:
         if apply_schema:

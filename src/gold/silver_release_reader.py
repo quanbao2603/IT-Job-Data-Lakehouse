@@ -36,6 +36,8 @@ class SilverRelease:
     coverage_warning: bool
     failed_platforms: tuple[str, ...]
     path: Path
+    sealed_at: str = ""
+    registry_divergence: dict[str, Any] | None = None
 
     @property
     def is_consumable(self) -> bool:
@@ -74,6 +76,8 @@ def load_release(root: str | Path, release_id: str) -> SilverRelease:
         coverage_warning=bool(payload.get("coverage_warning", False)),
         failed_platforms=tuple(payload.get("failed_platforms") or ()),
         path=path,
+        sealed_at=str(payload.get("sealed_at", "")),
+        registry_divergence=payload.get("registry_divergence"),
     )
 
 
@@ -408,12 +412,20 @@ def build_effective_entity(
     *,
     object_key: str = "",
     registry_entities: Optional[Iterable[dict[str, Any]]] = None,
+    sealed_verdict: Optional[dict[str, Any]] = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """One effective entity per unified_job_id, reconciled against the SQLite registry.
 
     D-G06: the SQLite entity_registry wins for entity-level attributes because it is
     richer and is written by the resolver inside the same transaction. The Parquet
     entities dataset is the published copy used for reconciliation and lineage.
+
+    `sealed_verdict` is the divergence verdict the Silver pipeline recorded in its
+    manifest at seal time. The registry keeps moving afterwards (the hourly sweep
+    replays observations), so re-comparing a sealed Parquet against the live table
+    reports every entity as divergent. With a verdict present the reconciliation
+    still lets the registry supply display values (D-G06), but the divergence count
+    comes from the sealed verdict instead of a comparison that can no longer be true.
     """
     candidates_by_id: dict[str, list[dict[str, Any]]] = {}
     conflicts: list[dict[str, Any]] = []
@@ -482,6 +494,23 @@ def build_effective_entity(
                     "candidate_count": len(candidates),
                 }))
         rows[unified_job_id] = row
+
+        if registry_supplied and sealed_verdict is not None:
+            # Trust the verdict taken while both sides were frozen; still apply D-G06
+            # so display fields come from the registry as they always did.
+            for parquet_field, registry_field in (
+                ("canonical_title", "canonical_title"),
+                ("canonical_company", "canonical_company"),
+                ("canonical_location", "canonical_city"),
+                ("canonical_salary_min_vnd", "canonical_salary_min_vnd"),
+                ("canonical_salary_max_vnd", "canonical_salary_max_vnd"),
+                ("canonical_description", "canonical_description"),
+                ("entity_status", "entity_status"),
+            ):
+                row[parquet_field] = _row_value(registry_row, registry_field)
+            row["canonical_job_level"] = _row_value(registry_row, "canonical_job_level")
+            row["canonical_work_mode"] = _row_value(registry_row, "canonical_work_mode")
+            continue
 
         if registry_supplied:
             if registry_row is None:

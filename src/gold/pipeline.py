@@ -71,6 +71,10 @@ class GoldBundle:
     reports: dict[str, Any] = field(default_factory=dict)
     # DQ-23 asserts this: the open-job metric must come from canonical entity_status.
     open_job_source: str = "entity_status"
+    # DQ-24 verdict taken when the Silver release was sealed, while Parquet and the
+    # registry were still frozen together. The registry keeps moving afterwards, so
+    # comparing the sealed Parquet against the live table later measures nothing.
+    registry_divergence: Optional[dict[str, Any]] = None
 
     def row_counts(self) -> dict[str, int]:
         return {
@@ -182,8 +186,10 @@ def build_bundle(
     snapshot_date = report_date(resolved_cutoff)
     active_release_id = gold_release_id or f"gold_{snapshot_date:%Y%m%d}_{resolved_silver_release}"
 
+    sealed_verdict = getattr(release, "registry_divergence", None) if release is not None else None
     entity_rows, entity_conflicts = build_effective_entity(
-        entities or (), object_key="entities", registry_entities=registry_entities
+        entities or (), object_key="entities", registry_entities=registry_entities,
+        sealed_verdict=sealed_verdict,
     )
     conflicts.extend(entity_conflicts)
     link_rows, link_conflicts = build_effective_link(
@@ -248,6 +254,7 @@ def build_bundle(
         dim_job=dim_job_upserts,
         dim_job_closes=dim_job_closes,
         reports=reports,
+        registry_divergence=sealed_verdict,
     )
 
     from src.gold.load_facts import (

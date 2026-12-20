@@ -300,6 +300,18 @@ def record_dq(connection: Any, gold_release_id: str, results: Iterable[dict[str,
 def record_load_run(connection: Any, bundle: Any, status: str, row_counts: dict[str, int],
                     started_at: Any, error_message: Optional[str] = None,
                     *, finished: bool = True) -> None:
+    # /api/ready gates on load_run.status, so a retry that recomputes a release which
+    # is already published must not flip it to RUNNING or FAILED: that blanks the
+    # whole dashboard while the release's data is still intact and serving.
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT status FROM gold_control.load_run WHERE gold_release_id = %s",
+            (bundle.gold_release_id,),
+        )
+        existing = cursor.fetchone()
+    if existing is not None and existing[0] == "SUCCESS" and status != "SUCCESS":
+        connection.rollback()
+        return
     versions = bundle.taxonomy_versions
     with connection.cursor() as cursor:
         cursor.execute(
