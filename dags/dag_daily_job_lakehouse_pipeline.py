@@ -205,28 +205,24 @@ def _audit_after_crawl(**context: Any) -> Dict[str, Any]:
         secret_key=os.getenv("MINIO_ROOT_PASSWORD", os.getenv("MINIO_SECRET_KEY")),
         secure=os.getenv("MINIO_SECURE", "false").lower() == "true",
     )
-    deferred_sources = {
-        source: result.get("reason") or "deferred"
-        for source, result in results.items()
-        if result.get("status") == "DEFERRED"
-    }
-    if deferred_sources:
-        audit = {
-            "status": "DEFERRED",
-            "reason": "Bronze audit deferred because a source circuit breaker is active",
-            "deferred_sources": deferred_sources,
-            "source_count": len(CRAWLERS),
-            "success_count": sum(1 for result in results.values() if result.get("status") == "SUCCESS"),
-            "records_ingested": sum(int(result.get("records_ingested", 0)) for result in results.values()),
-        }
-    else:
-        audit = audit_bronze_run(
-            results,
-            expected_sources=CRAWLERS,
-            state_db_path=STATE_DB,
-            minio_client=client,
-            bronze_bucket=os.getenv("MINIO_BRONZE_BUCKET", "bronze"),
-        )
+    # Every source is audited, including the ones a circuit breaker deferred. Returning
+    # a bare DEFERRED summary here used to skip the checksum audit entirely and hide
+    # every other source's failure behind the blocked one.
+    audit = audit_bronze_run(
+        results,
+        expected_sources=CRAWLERS,
+        state_db_path=STATE_DB,
+        minio_client=client,
+        bronze_bucket=os.getenv("MINIO_BRONZE_BUCKET", "bronze"),
+    )
+    audit.setdefault(
+        "deferred_sources",
+        {
+            source: result.get("reason") or "deferred"
+            for source, result in results.items()
+            if result.get("status") == "DEFERRED"
+        },
+    )
     print(json.dumps({"source_results": results, "audit": audit}, ensure_ascii=False, sort_keys=True))
     return {"source_results": results, "audit": audit}
 
@@ -234,14 +230,6 @@ def _audit_after_crawl(**context: Any) -> Dict[str, Any]:
 def _run_silver(**context: Any) -> Dict[str, Any]:
     audit_result = context["ti"].xcom_pull(task_ids="bronze_audit_after_crawl") or {}
     audit_status = audit_result.get("audit", {}).get("status")
-    if audit_status == "DEFERRED":
-        result = {
-            "status": "DEFERRED",
-            "reason": "Bronze audit deferred; Silver waits for the blocked source cooldown",
-            "deferred_sources": audit_result.get("audit", {}).get("deferred_sources", {}),
-        }
-        print(json.dumps(result, ensure_ascii=False, sort_keys=True))
-        raise AirflowSkipException(result["reason"])
     if audit_status not in {"PASS", "PARTIAL"}:
         reason = "Bronze audit did not pass; Silver was not run"
         print(json.dumps({"status": "SKIPPED", "reason": reason}, ensure_ascii=False, sort_keys=True))
@@ -311,11 +299,14 @@ def _report_success(**context: Any) -> Dict[str, Any]:
     source_results = audit_result.get("source_results", {})
     audit_status = audit_result.get("audit", {}).get("status")
     failed_sources = audit_result.get("audit", {}).get("failed_sources", {})
-    if audit_status == "DEFERRED":
-        status = "DEFERRED"
-    elif audit_status in {"PASS", "PARTIAL"} and silver_result.get("status") == "SUCCESS":
-        # A failed source is reported, not fatal: the other eight platforms still publish.
-        status = "SUCCESS_WITH_FAILURES" if failed_sources else "SUCCESS"
+    if audit_status in {"PASS", "PARTIAL"} and silver_result.get("status") == "SUCCESS":
+        # A failed or deferred source is reported, not fatal: the other platforms
+        # still publish. Deferred = circuit breaker, no request sent, so it is a
+        # missing source for this run exactly like a failure.
+        deferred_any = any(
+            result.get("status") == "DEFERRED" for result in source_results.values()
+        )
+        status = "SUCCESS_WITH_FAILURES" if (failed_sources or deferred_any) else "SUCCESS"
     else:
         status = "FAILED"
     summary = {
@@ -332,11 +323,15 @@ def _report_success(**context: Any) -> Dict[str, Any]:
     print(json.dumps(summary, ensure_ascii=False, sort_keys=True))
     if status == "FAILED":
         raise RuntimeError("Bronze/Silver pipeline did not complete successfully; see summary")
-    if failed_sources:
+    deferred_sources = audit_result.get("audit", {}).get("deferred_sources", {})
+    if failed_sources or deferred_sources:
         try:
             from src.utils.operational import send_alert
 
-            listing = ", ".join(f"{source}={state}" for source, state in sorted(failed_sources.items()))
+            listing = ", ".join(
+                f"{source}={state}"
+                for source, state in sorted({**failed_sources, **deferred_sources}.items())
+            )
             send_alert(
                 f"⚠️ IT Insight: pipeline {status} — nguồn lỗi: {listing}. "
                 f"Đã publish {summary['source_success_count']}/{len(source_results)} nguồn, "

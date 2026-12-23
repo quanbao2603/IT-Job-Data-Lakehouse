@@ -168,16 +168,57 @@ class TestAuditGate(unittest.TestCase):
             )
 
     def test_audit_defers_when_a_source_is_deferred(self):
+        """A deferred source is a missing source, not a reason to skip the audit.
+
+        It used to return DEFERRED, which made the DAG skip Silver and the checksum
+        audit entirely — hiding every other source's failure behind the blocked one.
+        """
         result = validate_source_results(
             {
                 "topcv": {"status": "DEFERRED", "reason": "cooldown"},
                 "vieclam24h": {"status": "SUCCESS", "records_ingested": 2},
             },
             expected_sources=["topcv", "vieclam24h"],
+            allow_partial=True,
         )
-        self.assertEqual(result["status"], "DEFERRED")
+        self.assertEqual(result["status"], "PARTIAL")
         self.assertEqual(result["deferred_sources"], {"topcv": "cooldown"})
         self.assertEqual(result["success_count"], 1)
+        self.assertEqual(result["records_ingested"], 2)
+
+    def test_deferred_source_does_not_hide_a_failed_source(self):
+        result = validate_source_results(
+            {
+                "topcv": {"status": "DEFERRED", "reason": "cooldown"},
+                "topdev": {"status": "FAILED"},
+                "vieclam24h": {"status": "SUCCESS", "records_ingested": 2},
+            },
+            expected_sources=["topcv", "topdev", "vieclam24h"],
+            allow_partial=True,
+        )
+        self.assertEqual(result["status"], "PARTIAL")
+        self.assertEqual(result["failed_sources"], {"topdev": "FAILED"})
+
+    def test_a_deferred_source_fails_the_gate_when_partial_is_not_allowed(self):
+        with self.assertRaises(AuditGateError):
+            validate_source_results(
+                {
+                    "topcv": {"status": "DEFERRED", "reason": "cooldown"},
+                    "vieclam24h": {"status": "SUCCESS", "records_ingested": 2},
+                },
+                expected_sources=["topcv", "vieclam24h"],
+            )
+
+    def test_every_source_deferred_still_fails_the_gate(self):
+        with self.assertRaises(AuditGateError):
+            validate_source_results(
+                {
+                    "topcv": {"status": "DEFERRED", "reason": "cooldown"},
+                    "topdev": {"status": "DEFERRED", "reason": "cooldown"},
+                },
+                expected_sources=["topcv", "topdev"],
+                allow_partial=True,
+            )
 
     def test_audit_rechecks_object_checksum_envelope_and_record_count(self):
         from src.storage.metadata_envelope import MetadataEnvelope

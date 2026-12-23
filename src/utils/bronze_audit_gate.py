@@ -73,17 +73,25 @@ def validate_source_results(
         for source, result in source_results.items()
         if source in expected and result.get("status") == "DEFERRED"
     }
-    if failures and not allow_partial:
-        details = ", ".join(f"{source}={status}" for source, status in failures.items())
+    if (failures or deferred) and not allow_partial:
+        details = ", ".join(
+            f"{source}={status}"
+            for source, status in {**failures, **{key: "DEFERRED" for key in deferred}}.items()
+        )
         raise AuditGateError(f"Non-success source result: {details}")
 
     successes = sum(1 for source in expected if source_results[source].get("status") == "SUCCESS")
-    if allow_partial and failures and successes == 0:
+    if allow_partial and successes == 0 and (failures or deferred):
         details = ", ".join(f"{source}={status}" for source, status in failures.items())
-        raise AuditGateError(f"Every source failed, nothing to publish: {details}")
+        details = ", ".join(f"{source}={status}" for source, status in {**failures, **{k: "DEFERRED" for k in deferred}}.items())
+        raise AuditGateError(f"Every source failed or deferred, nothing to publish: {details}")
 
+    # A deferred source (circuit breaker, no request sent) is a missing source, the
+    # same as a failed one: it must not turn the whole audit into a skip. The old
+    # DEFERRED status returned before any checksum was verified and told the DAG to
+    # skip Silver, which hid every other source's failure behind it.
     return {
-        "status": "PARTIAL" if failures else ("DEFERRED" if deferred else "PASS"),
+        "status": "PARTIAL" if (failures or deferred) else "PASS",
         "failed_sources": {source: status for source, status in failures.items()},
         "source_count": len(expected),
         "success_count": successes,
@@ -124,9 +132,6 @@ def audit_bronze_run(
     summary = validate_source_results(
         source_results, expected_sources=expected_sources, allow_partial=allow_partial
     )
-    if summary.get("status") == "DEFERRED":
-        summary.update({"checked_objects": 0, "state_store": "DEFERRED"})
-        return summary
     audited_sources = [
         source for source in expected_sources if source_results[source].get("status") == "SUCCESS"
     ]
