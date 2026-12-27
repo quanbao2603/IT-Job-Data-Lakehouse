@@ -14,7 +14,7 @@
 
 | Giờ | Việc | Cơ chế |
 |---|---|---|
-| 01:30 | watchdog DAGnếu đêm trước chết | Hermes cron |
+| 01:30 | watchdog DAG nếu đêm trước chết | Hermes cron |
 | 02:00 | Crawl 9 nền tảng → Bronze → audit → Silver (DAG `daily_nine_platform_bronze_incremental`) | Airflow |
 | 03:30 | Compaction/rút gọn Bronze | Airflow |
 | 04:00 | Health check 4 tầng + tự sửa (triage, compaction, retention) | Hermes cron |
@@ -36,7 +36,7 @@
 ## 1. Kiến trúc tổng thể
 
 ```
-┌──────────── NGỰ (9 nền tảng) ────────────┐
+┌──────────── NGUỒN (9 nền tảng) ────────────┐
 │ topcv · topdev · itviec · vietnamworks   │
 │ careerviet · upzi · vietnamdevs ·        │
 │ vieclam24h · devwork                      │
@@ -474,7 +474,7 @@ lakehouse_env/bin/python scripts/replay_silver.py --run-id <id>
 **Đang chạy tốt:**
 - Web `/api/ready` 200, snapshot 26/12, `stale: false`; Gold 3 đêm liền SUCCESS (24–26/12).
 - `system_health` phát hiện được web chết; audit không còn che lỗi (summary đêm 26/12 ghi `SUCCESS_WITH_FAILURES`, `deferred_sources: topcv`, `failed_sources: topdev`).
-- Batching gihoạt động: đêm 24/12 giữ 34 tin TopCV dù run FAILED.
+- Batching hoạt động: đêm 24/12 giữ 34 tin TopCV dù run FAILED.
 - 442 test root OK, 39 test web OK.
 
 **Còn mở:**
